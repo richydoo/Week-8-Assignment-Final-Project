@@ -1,0 +1,437 @@
+## File: `database.sql`
+
+```sql
+-- CREATE DATABASE and schema for a simple e-commerce system
+CREATE DATABASE IF NOT EXISTS `ecom_store` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE `ecom_store`;
+
+-- Users table
+CREATE TABLE IF NOT EXISTS users (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  email VARCHAR(255) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  full_name VARCHAR(255) NOT NULL,
+  phone VARCHAR(32),
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+-- Categories
+CREATE TABLE IF NOT EXISTS categories (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(100) NOT NULL UNIQUE,
+  description TEXT
+) ENGINE=InnoDB;
+
+-- Products
+CREATE TABLE IF NOT EXISTS products (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  sku VARCHAR(64) NOT NULL UNIQUE,
+  name VARCHAR(255) NOT NULL,
+  description TEXT,
+  price DECIMAL(10,2) NOT NULL CHECK (price >= 0),
+  stock INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+-- Many-to-many between products and categories
+CREATE TABLE IF NOT EXISTS product_categories (
+  product_id INT NOT NULL,
+  category_id INT NOT NULL,
+  PRIMARY KEY (product_id, category_id),
+  FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE ON UPDATE CASCADE,
+  FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
+-- Addresses (one user can have many addresses)
+CREATE TABLE IF NOT EXISTS addresses (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  line1 VARCHAR(255) NOT NULL,
+  line2 VARCHAR(255),
+  city VARCHAR(100) NOT NULL,
+  state VARCHAR(100),
+  postal_code VARCHAR(20),
+  country VARCHAR(100) NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Orders (one user -> many orders)
+CREATE TABLE IF NOT EXISTS orders (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  address_id INT,
+  status ENUM('pending','paid','shipped','completed','cancelled') DEFAULT 'pending',
+  total_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+  FOREIGN KEY (address_id) REFERENCES addresses(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+-- Order items (many-to-one to orders, many-to-one to products)
+CREATE TABLE IF NOT EXISTS order_items (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  order_id INT NOT NULL,
+  product_id INT NOT NULL,
+  quantity INT NOT NULL CHECK (quantity > 0),
+  unit_price DECIMAL(10,2) NOT NULL CHECK (unit_price >= 0),
+  FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+-- Payments (one-to-one-ish with orders; order may have multiple attempts, but we'll link)
+CREATE TABLE IF NOT EXISTS payments (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  order_id INT NOT NULL UNIQUE,
+  amount DECIMAL(12,2) NOT NULL,
+  method VARCHAR(50),
+  status ENUM('initiated','success','failed') DEFAULT 'initiated',
+  paid_at TIMESTAMP NULL,
+  FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Sample indexes
+CREATE INDEX idx_products_price ON products(price);
+CREATE INDEX idx_orders_user ON orders(user_id);
+
+-- OPTIONAL: sample data (uncomment to seed)
+-- INSERT INTO users (email, password_hash, full_name, phone) VALUES
+-- ('alice@example.com','hash1','Alice Smith','+254700000001'),
+-- ('bob@example.com','hash2','Bob Lee','+254700000002');
+
+-- INSERT INTO categories (name, description) VALUES ('Electronics','Electronic devices'),('Books','Printed and ebooks');
+-- INSERT INTO products (sku, name, description, price, stock) VALUES
+-- ('SKU-1001','USB Cable','1m USB-C cable',5.99,100),
+-- ('SKU-2001','Intro to Databases','Beginner DB book',19.90,20);
+```
+
+---
+
+## Node.js (Express) CRUD App — project files
+
+Below are the key files for a simple Express app that exposes CRUD for `products` and `orders`. Copy these into a folder and follow the README below.
+
+### File: `package.json`
+
+```json
+{
+  "name": "ecom-crud",
+  "version": "1.0.0",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "dev": "nodemon app.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "mysql2": "^3.3.0",
+    "dotenv": "^16.0.0",
+    "body-parser": "^1.20.2"
+  },
+  "devDependencies": {
+    "nodemon": "^2.0.22"
+  }
+}
+```
+
+### File: `.env.example`
+
+```
+DB_HOST=localhost
+DB_USER=root
+DB_PASSWORD=your_password
+DB_NAME=ecom_store
+DB_PORT=3306
+PORT=3000
+```
+
+### File: `db.js`
+
+```js
+// lightweight MySQL pool helper using mysql2
+const mysql = require('mysql2/promise');
+const dotenv = require('dotenv');
+dotenv.config();
+
+const pool = mysql.createPool({
+  host: process.env.DB_HOST || 'localhost',
+  user: process.env.DB_USER || 'root',
+  password: process.env.DB_PASSWORD || '',
+  database: process.env.DB_NAME || 'ecom_store',
+  port: process.env.DB_PORT ? parseInt(process.env.DB_PORT) : 3306,
+  waitForConnections: true,
+  connectionLimit: 10,
+  queueLimit: 0
+});
+
+module.exports = pool;
+```
+
+### File: `models/productModel.js`
+
+```js
+const pool = require('../db');
+
+async function createProduct({ sku, name, description, price, stock }){
+  const [res] = await pool.execute(
+    'INSERT INTO products (sku, name, description, price, stock) VALUES (?, ?, ?, ?, ?)',
+    [sku, name, description, price, stock]
+  );
+  return { id: res.insertId };
+}
+
+async function getProductById(id){
+  const [rows] = await pool.execute('SELECT * FROM products WHERE id = ?', [id]);
+  return rows[0];
+}
+
+async function listProducts(limit = 100){
+  const [rows] = await pool.execute('SELECT * FROM products LIMIT ?', [parseInt(limit)]);
+  return rows;
+}
+
+async function updateProduct(id, fields){
+  const sets = [];
+  const values = [];
+  for (const k in fields){
+    sets.push(`${k} = ?`);
+    values.push(fields[k]);
+  }
+  if (sets.length === 0) return;
+  values.push(id);
+  const sql = `UPDATE products SET ${sets.join(', ')} WHERE id = ?`;
+  await pool.execute(sql, values);
+}
+
+async function deleteProduct(id){
+  await pool.execute('DELETE FROM products WHERE id = ?', [id]);
+}
+
+module.exports = { createProduct, getProductById, listProducts, updateProduct, deleteProduct };
+```
+
+### File: `models/orderModel.js`
+
+```js
+const pool = require('../db');
+
+async function createOrder(user_id, address_id, items){
+  const conn = await pool.getConnection();
+  try{
+    await conn.beginTransaction();
+    // create order
+    const [orderRes] = await conn.execute(
+      'INSERT INTO orders (user_id, address_id, total_amount) VALUES (?, ?, ?)',
+      [user_id, address_id, 0]
+    );
+    const orderId = orderRes.insertId;
+
+    let total = 0;
+    for (const it of items){
+      // get product price
+      const [prodRows] = await conn.execute('SELECT price, stock FROM products WHERE id = ?', [it.product_id]);
+      if (!prodRows.length) throw new Error('Product not found: ' + it.product_id);
+      const price = parseFloat(prodRows[0].price);
+      if (prodRows[0].stock < it.quantity) throw new Error('Insufficient stock for product ' + it.product_id);
+      total += price * it.quantity;
+      await conn.execute(
+        'INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES (?, ?, ?, ?)',
+        [orderId, it.product_id, it.quantity, price]
+      );
+      // reduce stock
+      await conn.execute('UPDATE products SET stock = stock - ? WHERE id = ?', [it.quantity, it.product_id]);
+    }
+
+    await conn.execute('UPDATE orders SET total_amount = ? WHERE id = ?', [total, orderId]);
+    await conn.commit();
+    return { id: orderId, total_amount: total };
+  }catch(err){
+    await conn.rollback();
+    throw err;
+  }finally{
+    conn.release();
+  }
+}
+
+async function getOrderById(id){
+  const [rows] = await pool.execute('SELECT * FROM orders WHERE id = ?', [id]);
+  if (!rows.length) return null;
+  const order = rows[0];
+  const [items] = await pool.execute('SELECT oi.*, p.name, p.sku FROM order_items oi JOIN products p ON oi.product_id = p.id WHERE order_id = ?', [id]);
+  order.items = items;
+  return order;
+}
+
+module.exports = { createOrder, getOrderById };
+```
+
+### File: `routes/products.js`
+
+```js
+const express = require('express');
+const router = express.Router();
+const Product = require('../models/productModel');
+
+// Create product
+router.post('/', async (req, res) => {
+  try{
+    const { sku, name, description, price, stock } = req.body;
+    const r = await Product.createProduct({ sku, name, description, price, stock });
+    res.status(201).json({ id: r.id });
+  }catch(err){
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// List
+router.get('/', async (req, res) => {
+  const rows = await Product.listProducts(req.query.limit || 100);
+  res.json(rows);
+});
+
+// Read one
+router.get('/:id', async (req, res) => {
+  const p = await Product.getProductById(req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found' });
+  res.json(p);
+});
+
+// Update
+router.put('/:id', async (req, res) => {
+  try{
+    await Product.updateProduct(req.params.id, req.body);
+    res.json({ status: 'ok' });
+  }catch(err){
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Delete
+router.delete('/:id', async (req, res) => {
+  try{
+    await Product.deleteProduct(req.params.id);
+    res.json({ status: 'deleted' });
+  }catch(err){
+    res.status(500).json({ error: err.message });
+  }
+});
+
+module.exports = router;
+```
+
+### File: `routes/orders.js`
+
+```js
+const express = require('express');
+const router = express.Router();
+const Order = require('../models/orderModel');
+
+// Create order (body: { user_id, address_id, items: [{product_id, quantity}] })
+router.post('/', async (req, res) => {
+  try{
+    const { user_id, address_id, items } = req.body;
+    const result = await Order.createOrder(user_id, address_id, items);
+    res.status(201).json(result);
+  }catch(err){
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.get('/:id', async (req, res) => {
+  try{
+    const o = await Order.getOrderById(req.params.id);
+    if (!o) return res.status(404).json({ error: 'Not found' });
+    res.json(o);
+  }catch(err){
+    res.status(500).json({ error: err.message });
+  }
+});
+
+module.exports = router;
+```
+
+### File: `app.js`
+
+```js
+const express = require('express');
+const bodyParser = require('body-parser');
+const dotenv = require('dotenv');
+dotenv.config();
+
+const app = express();
+app.use(bodyParser.json());
+
+// routes
+app.use('/api/products', require('./routes/products'));
+app.use('/api/orders', require('./routes/orders'));
+
+app.get('/', (req, res) => res.send('Ecom CRUD API running'));
+
+const port = process.env.PORT || 3000;
+app.listen(port, () => console.log(`Server listening on port ${port}`));
+```
+
+---
+
+## File: `README.md`
+
+````md
+# Ecom CRUD — Assignment
+
+## Overview
+This project contains:
+- `database.sql` — SQL script to create the `ecom_store` database and schema.
+- A Node.js (Express) application exposing CRUD endpoints for Products and Orders.
+
+## Setup
+1. Ensure MySQL is installed and running.
+2. Create the database and tables:
+   ```bash
+   mysql -u root -p < database.sql
+````
+
+3. Copy `.env.example` to `.env` and set values.
+4. Install dependencies:
+
+   ```bash
+   npm install
+   ```
+5. Start server:
+
+   ```bash
+   npm run start
+   ```
+
+## API Endpoints
+
+### Products
+
+* `GET /api/products` — list products
+* `POST /api/products` — create product (body: { sku, name, description, price, stock })
+* `GET /api/products/:id` — get product
+* `PUT /api/products/:id` — update product (partial fields allowed)
+* `DELETE /api/products/:id` — delete product
+
+### Orders
+
+* `POST /api/orders` — create order. Body: `{ user_id, address_id, items: [{product_id, quantity}] }`
+* `GET /api/orders/:id` — get order + items
+
+## Notes
+
+* The order creation wrapped in a DB transaction ensuring stock adjustments are atomic.
+* For production, add authentication, input validation, logging, and more robust error handling.
+
+```
+
+---
+
+## What I included in this canvas
+- `database.sql` (creates DB + tables + constraints)
+- Full Node.js app files: `package.json`, `.env.example`, `db.js`, `models/`, `routes/`, `app.js`
+- `README.md` with run instructions and API endpoints
+
+
+-- End of canvas --
+
+```
